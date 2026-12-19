@@ -88,16 +88,17 @@ status = [
 ]
 
 [[agent]]
-id = "gemini"
-name = "Gemini CLI"
-command = "gemini"
-resume_args = ["--resume", "{id}"]
+id = "antigravity"
+name = "Antigravity CLI"
+command = "agy"
+resume_args = ["--conversation", "{id}"]
 status = [
-  { match = '\x{270B}', state = "permission" },
-  { match = '[\x{2726}\x{23F2}]', state = "working" },
-  { match = '\x{25C7}', state = "idle" },
-  { match = '(?i)(?:action required|permission|waiting)', requires = "gemini", state = "permission" },
-  { match = '(?i)(?:^|[^\w./\\-])(?:ready|idle|done)(?:$|[^\w-])', requires = "gemini", state = "idle" },
-  { match = '(?i)(?:^|[^\w./\\-])(?:working|thinking|running)(?:$|[^\w-])', requires = "gemini", state = "working" },
-  { match = '(?s).', requires = "gemini", state = "idle" },
+  { match = '(?i)(?:action required|permission|waiting)', requires = "antigravity", state = "permission" },
+  { match = '(?i)(?:^|[^\w./\\-])(?:ready|idle|done)(?:$|[^\w-])', requires = "antigravity", state = "idle" },
+  { match = '(?i)(?:^|[^\w./\\-])(?:working|thinking|running)(?:$|[^\w-])', requires = "antigravity", state = "working" },
+  { match = '(?s).', requires = "antigravity", state = "idle" },
+  { match = '(?i)(?:action required|permission|waiting)', requires = "agy", state = "permission" },
+  { match = '(?i)(?:^|[^\w./\\-])(?:ready|idle|done)(?:$|[^\w-])', requires = "agy", state = "idle" },
+  { match = '(?i)(?:^|[^\w./\\-])(?:working|thinking|running)(?:$|[^\w-])', requires = "agy", state = "working" },
+  { match = '(?s).', requires = "agy", state = "idle" },
 ]

@@ -14,7 +14,7 @@
 ![Syro 演示](assets/syro-demo.gif)
 
 Syro 为每个 git worktree 提供独立的代理、终端、文件、diff 和历史记录，并在同一个窗口中
-并排呈现。你可以在相互隔离的分支上并行运行 Claude Code、Codex、Gemini 等 CLI 代理，
+并排呈现。你可以在相互隔离的分支上并行运行 Claude Code、Codex、Antigravity CLI 等 CLI 代理，
 一眼看出哪个正在工作、处于空闲，或在等待你的回复。
 
 基于 Rust 与 [GPUI](https://gpui-kit.com) 构建，不依赖 Electron、Chromium 或 Node。
@@ -24,7 +24,7 @@ Syro 为每个 git worktree 提供独立的代理、终端、文件、diff 和�
 | | |
 |---|---|
 | **以 Worktree 为核心** | 在侧边栏为任意仓库创建和删除 worktree，每个 worktree 都是供一个代理使用的独立工作区。 |
-| **代理状态** | 内置可配置的 Claude Code、Codex、Gemini、OpenCode 和 pi 预设，实时显示每个代理是在工作、空闲还是等待输入。 |
+| **代理状态** | 内置可配置的 Claude Code、Codex、Antigravity CLI、OpenCode 和 pi 预设，实时显示每个代理是在工作、空闲还是等待输入。 |
 | **标签页与分屏** | 终端、语法高亮编辑器、diff 和图片可任意组合布局，下次启动时自动恢复标签页。 |
 | **源代码管理** | 变更面板、git 提交图，以及通过你自己的代理命令生成 AI 提交信息。 |
 | **会话历史** | 浏览并恢复属于某个 worktree 的代理会话。 |
@@ -64,7 +64,7 @@ brew install --cask osdodo/syro/syro
 
 - macOS 15（Sequoia）或更高版本、Windows 10 及以上，或支持 Vulkan 的 Linux 桌面（X11 或 Wayland）
 - `git`
-- 需要运行的 CLI 代理（`claude`、`codex`、`gemini` 等）已在 `PATH` 中
+- 需要运行的 CLI 代理（`claude`、`codex`、`agy` 等）已在 `PATH` 中
 
 ## 配置
 

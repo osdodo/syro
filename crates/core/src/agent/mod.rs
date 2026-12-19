@@ -102,7 +102,7 @@ pub fn task_of(spec: &AgentSpec, title: &str) -> Option<String> {
     // The status marks the presets put in front of the text.
     let text = title.trim_start_matches(|c: char| {
         c.is_whitespace()
-            || matches!(c, '\u{2800}'..='\u{28FF}' | '\u{25D0}'..='\u{25D3}' | '\u{25B2}' | '\u{2733}' | '\u{270B}' | '\u{2726}' | '\u{23F2}' | '\u{25C7}')
+            || matches!(c, '\u{2800}'..='\u{28FF}' | '\u{25D0}'..='\u{25D3}' | '\u{25B2}' | '\u{2733}')
     });
     let text = text
         .strip_prefix("* ")
@@ -118,9 +118,10 @@ pub fn task_of(spec: &AgentSpec, title: &str) -> Option<String> {
         return (!name.is_empty()).then(|| name.to_string());
     }
     let brand = format!(
-        r"(?i)^(?:{}|{})(?:\.exe)?\s*[-:]?\s*",
+        r"(?i)^(?:{}|{}|{}\b)(?:\.exe)?\s*[-:]?\s*",
         regex::escape(&spec.name),
-        regex::escape(spec.id.as_str())
+        regex::escape(spec.id.as_str()),
+        regex::escape(&spec.command)
     );
     let rest = regex::Regex::new(&brand).ok()?.replace(text.trim(), "");
     // `Ready (syro)`, `Working… (syro)`: a status and the directory, not a task.
@@ -232,7 +233,10 @@ mod tests {
         let ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
         // The order is `builtin.toml`'s, and it is the order every picker lists
         // them in — Pi first, because it is this app's own agent.
-        assert_eq!(ids, ["pi", "codex", "claude", "opencode", "gemini"]);
+        assert_eq!(ids, ["pi", "codex", "claude", "opencode", "antigravity"]);
+        let agy = find(&agents, "antigravity");
+        assert_eq!(agy.command, "agy");
+        assert_eq!(agy.resume_args, ["--conversation", "{id}"]);
     }
 
     /// Every builtin keyword rule must carry `requires`, and must spell its keyword with the boundary guards.
@@ -381,13 +385,13 @@ mod tests {
     #[test]
     fn a_permission_rule_outranks_a_working_rule() {
         let agents = builtin_agents();
-        let gemini = find(&agents, "gemini");
+        let antigravity = find(&agents, "antigravity");
         assert_eq!(
-            classify(gemini, "✋✦ Gemini CLI"),
+            classify(antigravity, "agy running, waiting for input"),
             Some(AgentStatus::Permission)
         );
         assert_eq!(
-            classify(gemini, "gemini working, action required"),
+            classify(antigravity, "antigravity working, action required"),
             Some(AgentStatus::Permission)
         );
     }
@@ -499,8 +503,7 @@ mod tests {
             ("codex", Some(AgentStatus::Working)),
             ("opencode", Some(AgentStatus::Working)),
             ("pi", Some(AgentStatus::Working)),
-            // Gemini CLI has four glyphs of its own and no braille rule.
-            ("gemini", None),
+            ("antigravity", None),
         ] {
             assert_eq!(
                 classify(find(&agents, id), "⠋ Devin"),
@@ -584,32 +587,17 @@ mod tests {
             ("pi", "omp ready", Some(Idle)),
             ("pi", "OMP - action required", Some(Permission)),
             ("pi", "pi - refactor the runner", None),
-            ("pi", "π - gemini-project", Some(Idle)),
-            // Gemini CLI: four glyphs, permission first.
-            ("gemini", "✋ Gemini CLI", Some(Permission)),
-            ("gemini", "✦ Gemini CLI", Some(Working)),
-            ("gemini", "◇ Gemini CLI", Some(Idle)),
-            ("gemini", "⏲  Working… (my-project)", Some(Working)),
-            ("gemini", "✋✦ Gemini CLI", Some(Permission)),
-            ("gemini", "◇  Ready (my-project)", Some(Idle)),
-            (
-                "gemini",
-                "✦  Implementing feature (my-project)",
-                Some(Working),
-            ),
-            (
-                "gemini",
-                "✋  Action Required (my-project)",
-                Some(Permission),
-            ),
-            ("gemini", "gemini waiting for input", Some(Permission)),
-            ("gemini", "gemini thinking", Some(Working)),
-            ("gemini", "gemini", Some(Idle)),
-            ("gemini", "~/gemini/working", None),
-            ("gemini", "gemini-project", None),
+            ("pi", "π - antigravity-project", Some(Idle)),
+            ("antigravity", "Antigravity CLI", Some(Idle)),
+            ("antigravity", "Antigravity CLI: thinking", Some(Working)),
+            ("antigravity", "Antigravity waiting", Some(Permission)),
+            ("antigravity", "agy.exe", Some(Idle)),
+            ("antigravity", "agy running", Some(Working)),
+            ("antigravity", "~/agy/working", None),
+            ("antigravity", "antigravity-project", None),
             // And the same title read by the wrong preset claims nothing.
-            ("claude", "✦ Gemini CLI", None),
-            ("gemini", "✳ Claude Code", None),
+            ("claude", "Antigravity CLI working", None),
+            ("antigravity", "✳ Claude Code", None),
             ("codex", "π ! my-project", None),
         ];
 
@@ -630,8 +618,8 @@ mod tests {
     fn classify_any_finds_the_agent_that_owns_the_title() {
         let agents = builtin_agents();
         assert_eq!(
-            classify_any(&agents, "✦ Gemini CLI"),
-            Some(("gemini".to_string(), AgentStatus::Working))
+            classify_any(&agents, "Antigravity CLI working"),
+            Some(("antigravity".to_string(), AgentStatus::Working))
         );
         assert_eq!(
             classify_any(&agents, "✳ Claude Code"),
@@ -667,8 +655,8 @@ mod tests {
             Some("fix cursor offsets")
         );
         assert_eq!(task("codex", "codex working"), None);
-        assert_eq!(task("gemini", "◇  Ready (syro)"), None);
-        assert_eq!(task("gemini", "✦  Working… (syro)"), None);
+        assert_eq!(task("antigravity", "Antigravity CLI: Ready (syro)"), None);
+        assert_eq!(task("antigravity", "agy: Working… (syro)"), None);
     }
 
     #[test]

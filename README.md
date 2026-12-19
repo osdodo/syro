@@ -14,7 +14,7 @@
 ![Syro demo](assets/syro-demo.gif)
 
 Syro gives every git worktree its own agent, terminal, files, diff and history, side
-by side in one window. Run Claude Code, Codex, Gemini and other CLI agents in
+by side in one window. Run Claude Code, Codex, Antigravity CLI and other CLI agents in
 parallel on isolated branches, and see at a glance which one is working, idle or
 waiting for you.
 
@@ -25,7 +25,7 @@ Built in Rust on [GPUI](https://gpui-kit.com). No Electron, Chromium or Node.
 | | |
 |---|---|
 | **Worktree-first** | Create and remove worktrees for any repo from the sidebar. Each one is an isolated workspace for one agent. |
-| **Agent status** | Built-in, configurable presets for Claude Code, Codex, Gemini, OpenCode and pi report whether each agent is working, idle or waiting for input. |
+| **Agent status** | Built-in, configurable presets for Claude Code, Codex, Antigravity CLI, OpenCode and pi report whether each agent is working, idle or waiting for input. |
 | **Tabs and split panes** | Mix terminals, a syntax-highlighted editor, diffs and images in any layout. Tabs are restored on the next launch. |
 | **Source control** | Changes panel, git graph, and AI-written commit messages through your own agent command. |
 | **Session history** | Browse and resume the agent sessions that belong to a worktree. |
@@ -66,7 +66,7 @@ Get the package for your platform from the
 
 - macOS 15 (Sequoia) or later, Windows 10+, or a Linux desktop (X11 or Wayland) with Vulkan
 - `git`
-- The CLI agents you want to run (`claude`, `codex`, `gemini`, ...) on your `PATH`
+- The CLI agents you want to run (`claude`, `codex`, `agy`, ...) on your `PATH`
 
 ## Configuration
 
