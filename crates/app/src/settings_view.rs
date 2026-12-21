@@ -3,7 +3,7 @@
 use gpui_kit::base::{
     ColorTokens, Root, StyledExt as _, TestSupportExt as _, Theme, TypographyTokens,
 };
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::SearchableListItem;
@@ -18,6 +18,11 @@ use syro_core::config::{Appearance, ComputerAwakeMode, Settings};
 
 use crate::i18n;
 use crate::state::AppState;
+
+mod homebrew;
+mod update;
+use homebrew::Homebrew;
+use update::Update;
 
 /// The palette `settings.toml` asks for, or the system's when it names none.
 fn theme_mode(appearance: Option<Appearance>, cx: &App) -> ThemeMode {
@@ -525,6 +530,9 @@ fn roomier(title: SharedString) -> impl IntoElement {
 /// The form.
 pub struct SettingsView {
     state: Entity<AppState>,
+    /// Detected when running from a Homebrew Caskroom bundle on macOS, enabling
+    /// in-app `brew upgrade --cask` and restart.
+    brew: Option<Homebrew>,
     /// See `dialogs::NewWorktree::window`: the handle the form was opened in is
     /// what closes it, and `active_window()` is not it.
     window: AnyWindowHandle,
@@ -571,6 +579,9 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // An upgrade continues even when the settings dialog closes.
+        cx.default_global::<Update>();
+        cx.observe_global::<Update>(|_, cx| cx.notify()).detach();
         let terminal = state.read(cx).settings().terminal.clone();
         let language = state.read(cx).settings().language.clone();
         let computer_awake = state.read(cx).settings().computer_awake;
@@ -716,6 +727,7 @@ impl SettingsView {
         );
         Self {
             state,
+            brew: Homebrew::detect(),
             window: window.window_handle(),
             appearance,
             appearance_select,
@@ -798,6 +810,47 @@ impl SettingsView {
     fn step_scrollback(&mut self, by: i64, cx: &mut Context<Self>) {
         self.scrollback = clamp_scrollback(self.scrollback as i64 + by);
         self.commit(cx);
+    }
+
+    fn update_action(&self, cx: &mut App) {
+        let upgrade = match cx.global::<Update>() {
+            Update::Checking | Update::Installing => return,
+            Update::Installed(_, path) => {
+                cx.set_restart_path(path.clone());
+                return cx.restart();
+            }
+            Update::Available(version) | Update::UpgradeFailed(version, _) => {
+                let Some(brew) = self.brew.clone() else {
+                    return cx.open_url(&update::download_url(version));
+                };
+                Some((brew, version.clone()))
+            }
+            _ => None,
+        };
+        cx.set_global(if upgrade.is_some() {
+            Update::Installing
+        } else {
+            Update::Checking
+        });
+        cx.spawn(async move |cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if let Some((brew, version)) = upgrade {
+                        return match brew.upgrade(&version) {
+                            Ok(v) if v >= version => Update::Installed(v, brew.app),
+                            Ok(_) => Update::Pending,
+                            Err(e) => Update::UpgradeFailed(version, format!("{e:#}")),
+                        };
+                    }
+                    update::check().unwrap_or_else(|err| {
+                        tracing::warn!("checking for updates: {err:#}");
+                        Update::Failed
+                    })
+                })
+                .await;
+            cx.update(|cx| cx.set_global(result));
+        })
+        .detach();
     }
 }
 
@@ -1246,9 +1299,7 @@ impl SettingsView {
         )
     }
 
-    /// The general tab: the language, and whether the machine may sleep.
-    // `cx` and the `mut` are for the macOS-only power section.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables, unused_mut))]
+    /// The general tab: the language, version/updates, and whether the machine may sleep.
     fn general_tab(&self, colors: &ColorTokens, cx: &mut Context<Self>) -> AnyElement {
         let label = t!("settings.language").to_string();
         let language = setting_row(
@@ -1262,18 +1313,81 @@ impl SettingsView {
             ),
             colors,
         );
-        let mut sections = vec![section(
-            "interface",
-            Some(t!("settings.section_interface").to_string()),
-            None,
-            vec![language],
-            colors,
-        )];
+        let mut sections = vec![
+            section(
+                "interface",
+                Some(t!("settings.section_interface").to_string()),
+                None,
+                vec![language],
+                colors,
+            ),
+            self.about_section(colors, cx),
+        ];
         // Only macOS has a sleep assertion behind it (see `awake.rs`): elsewhere
         // the setting would be a control that does nothing.
         #[cfg(target_os = "macos")]
         sections.push(self.awake_section(colors, cx));
         tab_rows("settings-general-rows", sections)
+    }
+
+    /// Current version and update check / one-click upgrade control.
+    fn about_section(&self, colors: &ColorTokens, cx: &mut Context<Self>) -> AnyElement {
+        let update = cx.global::<Update>();
+        let busy = matches!(update, Update::Checking | Update::Installing);
+        let primary = matches!(
+            update,
+            Update::Available(_) | Update::UpgradeFailed(..) | Update::Installed(..)
+        );
+        let button_label = match update {
+            Update::Available(v) | Update::UpgradeFailed(v, _) if self.brew.is_some() => {
+                t!("settings.brew_upgrade", version = v.to_string()).to_string()
+            }
+            Update::Available(v) => t!("settings.upgrade", version = v.to_string()).to_string(),
+            Update::Installing => t!("settings.installing").to_string(),
+            Update::Installed(..) => t!("settings.restart").to_string(),
+            _ => t!("settings.check_updates").to_string(),
+        };
+        let mut version = format!("syro v{}", update::current());
+        if self.brew.is_some() {
+            version.push_str(" · Homebrew");
+        }
+        let status = match update {
+            Update::Current => t!("settings.up_to_date").to_string(),
+            Update::Failed => t!("settings.update_failed").to_string(),
+            Update::Pending => t!("settings.brew_pending").to_string(),
+            Update::UpgradeFailed(_, error) => {
+                t!("settings.upgrade_failed", error = error).to_string()
+            }
+            Update::Installed(v, _) => {
+                t!("settings.installed", version = v.to_string()).to_string()
+            }
+            _ => String::new(),
+        };
+        if !status.is_empty() {
+            version.push_str(&format!(" · {status}"));
+        }
+        let action = Button::new("settings-check-updates")
+            .small()
+            .map(|btn| if primary { btn.primary() } else { btn.outline() })
+            .label(button_label)
+            .loading(busy)
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, _, cx| this.update_action(cx)))
+            .into_any_element();
+        let row = setting_row(
+            "version",
+            &t!("settings.version"),
+            Some(version),
+            action,
+            colors,
+        );
+        section(
+            "about",
+            Some(t!("settings.section_about").to_string()),
+            None,
+            vec![row],
+            colors,
+        )
     }
 
     /// The git tab: the command the AI button runs, with the diff on its stdin.

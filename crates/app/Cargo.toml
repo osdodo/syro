@@ -24,6 +24,8 @@ dunce = "1"
 # page's request and answer bodies.
 async-channel = "2"
 serde_json.workspace = true
+semver = "1"
+ureq = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Already in the tree through gpui: decodes just the first frame of a GIF/WebP

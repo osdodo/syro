@@ -12202,6 +12202,21 @@ mod window_tests {
         assert!(written.contains("computer_awake = \"auto\""), "{written}");
     }
 
+    /// The general tab shows the current version and an action button to check
+    /// for updates or run a one-click upgrade.
+    #[gpui_kit::test]
+    fn the_general_tab_shows_the_version_and_update_button(cx: &mut TestAppContext) {
+        let fixture = open(cx, "settings-version");
+        open_settings_tab(cx, &fixture, "settings-tab-general");
+
+        assert!(
+            draw_until(cx, &fixture, |cx| found(cx, &fixture, "settings-version")),
+            "the general tab has no version row"
+        );
+        assert!(found(cx, &fixture, "settings-section-about"));
+        assert!(found(cx, &fixture, "settings-check-updates"));
+    }
+
     /// The split's way in by mouse: the pane's own context menu, with no split
     /// button anywhere in this app's chrome — the menu names the same keys the
     /// keymap binds.
