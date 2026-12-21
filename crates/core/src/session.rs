@@ -30,8 +30,10 @@ pub const DEFAULT_LIMIT: usize = 250;
 /// as a session, and is just not in the strip's numbers.
 pub const USAGE_DAYS: i32 = 14;
 
-/// The head zone: the first 64 KB, where the records that name the session are.
-const HEAD_BYTES: u64 = 64 * 1024;
+/// How much of a transcript's head `first_prompt` reads before giving up on a
+/// file that recorded no user turn. Modern Codex rollouts write ~80–120 KB of
+/// developer, skill and environment preamble before the first prompt.
+const HEAD_BYTES: u64 = 512 * 1024;
 
 /// How many of the newest turn records are kept for the preview. A turn that ends in tool
 /// traffic writes a run of textless records, so the newest record with text is often a dozen
@@ -403,9 +405,17 @@ pub fn scan_at(roots: &SessionRoots, cache: &mut Cache, limit: usize, now: i64) 
             }
         }
     };
+    let codex_titles = if candidates
+        .iter()
+        .any(|candidate| candidate.agent == SessionAgent::Codex)
+    {
+        codex_titles(&roots.codex)
+    } else {
+        HashMap::new()
+    };
     let mut sessions: Vec<Session> = Vec::new();
     for candidate in candidates {
-        let listed = scan_one(&candidate, cache, &mut seen);
+        let listed = scan_one(&candidate, cache, &mut seen, &codex_titles);
         // The fold lands in the cache whether or not the transcript could be listed,
         // so a session with no directory still pays into the numbers: the strip is
         // about the machine, not about the repository on screen.
@@ -590,22 +600,25 @@ fn first_prompt_cut(agent: SessionAgent, id: &str, path: &Path, limit: usize) ->
             .and_then(|connection| first_user_text(&connection, id))
             .map(|text| one_line(&text, limit));
     }
-    use std::io::Read as _;
-    let mut reader = BufReader::new(File::open(path).ok()?.take(HEAD_BYTES));
+    let mut reader = BufReader::new(File::open(path).ok()?);
     let (mut fold, mut tail) = (Fold::default(), VecDeque::new());
     let (mut first_user, mut line) = (String::new(), String::new());
-    while first_user.is_empty() {
+    let mut bytes = 0_u64;
+    // Check the byte cap before reading each line so a large first prompt (for
+    // example one carrying an inline base64 image) is still read whole.
+    while first_user.is_empty() && bytes < HEAD_BYTES {
         line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
+        let read = reader.read_line(&mut line).ok()?;
+        if read == 0 {
             break;
         }
+        bytes += read as u64;
         consume(
             agent,
             &line,
             &mut fold,
             &mut tail,
             &mut first_user,
-            true,
             &mut HashSet::new(),
         );
     }
@@ -735,7 +748,12 @@ fn turn_of(agent: SessionAgent, line: &str) -> Option<(String, String)> {
     if role != "user" && role != "assistant" {
         return None;
     }
-    texts(content).map(|text| (role, text))
+    let text = if agent == SessionAgent::Codex && role == "user" {
+        codex_user_texts(content)?
+    } else {
+        texts(content)?
+    };
+    Some((role, text))
 }
 
 /// The `<root>/<bucket>/*.jsonl` files under one agent's root — one level of subdirectory is
@@ -822,8 +840,47 @@ fn modified_ms(metadata: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// Codex's own thread titles from `~/.codex/session_index.jsonl`, which sits
+/// beside the `sessions/` directory. The index is append-only, so a later entry
+/// for the same id replaces an earlier name.
+fn codex_titles(codex_root: &Path) -> HashMap<String, String> {
+    #[derive(Deserialize)]
+    struct IndexEntry {
+        id: Option<String>,
+        thread_name: Option<String>,
+    }
+    let Some(path) = codex_root.parent().map(|dir| dir.join("session_index.jsonl")) else {
+        return HashMap::new();
+    };
+    let Ok(file) = File::open(path) else {
+        return HashMap::new();
+    };
+    let mut titles = HashMap::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<IndexEntry>(trimmed) else {
+            continue;
+        };
+        if let (Some(id), Some(name)) = (entry.id, entry.thread_name)
+            && !id.is_empty()
+            && !name.trim().is_empty()
+        {
+            titles.insert(id, one_line(&name, PREVIEW_CHARS));
+        }
+    }
+    titles
+}
+
 /// Fold one transcript, resuming from where the cache left off.
-fn scan_one(candidate: &Candidate, cache: &mut Cache, seen: &mut HashSet<u64>) -> Option<Session> {
+fn scan_one(
+    candidate: &Candidate,
+    cache: &mut Cache,
+    seen: &mut HashSet<u64>,
+    codex_titles: &HashMap<String, String>,
+) -> Option<Session> {
     let previous = cache.entries.get(&candidate.path);
     // A file that shrank was replaced: start again rather than read the middle
     // of a transcript whose head is gone.
@@ -837,19 +894,24 @@ fn scan_one(candidate: &Candidate, cache: &mut Cache, seen: &mut HashSet<u64>) -
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| cwd.display().to_string());
+    let id = fold
+        .id
+        .clone()
+        .unwrap_or_else(|| file_stem(&candidate.path));
+    // Prefer Codex's generated or renamed thread title when present, falling
+    // back to the first user prompt from the rollout.
+    let title = (candidate.agent == SessionAgent::Codex)
+        .then(|| codex_titles.get(&id).cloned())
+        .flatten()
+        .or_else(|| fold.title.clone())
+        .unwrap_or_else(|| "(no prompt recorded)".to_string());
     let session = Session {
         agent: candidate.agent,
-        id: fold
-            .id
-            .clone()
-            .unwrap_or_else(|| file_stem(&candidate.path)),
+        id,
         path: candidate.path.clone(),
         cwd,
         workspace,
-        title: fold
-            .title
-            .clone()
-            .unwrap_or_else(|| "(no prompt recorded)".to_string()),
+        title,
         preview: fold.preview.clone().unwrap_or_default(),
         model: fold.model.clone(),
         provider: fold.provider.clone(),
@@ -878,7 +940,6 @@ fn fold_file(
     mut fold: Fold,
     seen: &mut HashSet<u64>,
 ) -> std::io::Result<Fold> {
-    let head_zone = fold.bytes == 0;
     let mut reader = BufReader::new(File::open(&candidate.path)?);
     if fold.bytes > 0 {
         reader.seek(SeekFrom::Start(fold.bytes))?;
@@ -894,14 +955,12 @@ fn fold_file(
             break;
         }
         fold.bytes += read as u64;
-        let head = head_zone && fold.bytes <= HEAD_BYTES;
         consume(
             candidate.agent,
             &line,
             &mut fold,
             &mut tail,
             &mut first_user,
-            head,
             seen,
         );
     }
@@ -910,24 +969,24 @@ fn fold_file(
         fold.title =
             text_of(candidate.agent, &first_user).map(|text| one_line(&text, PREVIEW_CHARS));
     }
-    fold.preview = tail
+    if let Some(preview) = tail
         .iter()
         .rev()
         .find_map(|record| text_of(candidate.agent, record))
-        .map(|text| one_line(&text, PREVIEW_CHARS));
+        .map(|text| one_line(&text, PREVIEW_CHARS))
+    {
+        fold.preview = Some(preview);
+    }
     Ok(fold)
 }
 
-/// Fold one line in. `head` says the record is inside the head zone, which is
-/// where the session's own name and directory are read from.
-#[allow(clippy::too_many_arguments)]
+/// Fold one line in.
 fn consume(
     agent: SessionAgent,
     line: &str,
     fold: &mut Fold,
     tail: &mut VecDeque<String>,
     first_user: &mut String,
-    head: bool,
     seen: &mut HashSet<u64>,
 ) {
     let trimmed = line.trim();
@@ -982,22 +1041,29 @@ fn consume(
             {
                 let role = payload.and_then(|payload| payload.role);
                 is_turn = matches!(role, Some("user") | Some("assistant"));
-                by_user = role == Some("user");
+                // Codex injects AGENTS.md and `<environment_context>` as `user`
+                // messages before the prompt, so only one with user text counts.
+                by_user = role == Some("user")
+                    && fold.title.is_none()
+                    && first_user.is_empty()
+                    && text_of(agent, trimmed).is_some();
             }
         }
         SessionAgent::Claude => {
-            if let Some(cwd) = record.cwd.as_deref()
-                && head
+            if fold.cwd.is_none()
+                && let Some(cwd) = record.cwd.as_deref()
             {
                 fold.cwd = Some(PathBuf::from(cwd));
             }
-            if head && let Some(id) = record.session_id {
+            if fold.id.is_none()
+                && let Some(id) = record.session_id
+            {
                 fold.id = Some(id.to_string());
             }
             is_turn = matches!(record.kind, Some("user") | Some("assistant"));
             // Claude writes tool results as `user` records too: only one with text is the user's.
             by_user = record.kind == Some("user")
-                && head
+                && fold.title.is_none()
                 && first_user.is_empty()
                 && text_of(agent, trimmed).is_some();
             if let Some(model) = record
@@ -1040,7 +1106,7 @@ fn consume(
     while tail.len() > TAIL_LINES {
         tail.pop_front();
     }
-    if head && first_user.is_empty() && by_user {
+    if fold.title.is_none() && first_user.is_empty() && by_user {
         *first_user = trimmed.to_string();
     }
 }
@@ -1480,10 +1546,69 @@ fn text_of(agent: SessionAgent, line: &str) -> Option<String> {
     let value: Value = serde_json::from_str(line).ok()?;
     let content = match agent {
         SessionAgent::Pi | SessionAgent::Claude => value.get("message")?.get("content")?,
-        SessionAgent::Codex => value.get("payload")?.get("content")?,
+        SessionAgent::Codex => {
+            let payload = value.get("payload")?;
+            let content = payload.get("content")?;
+            if payload.get("role").and_then(Value::as_str) == Some("user") {
+                return codex_user_texts(content);
+            }
+            content
+        }
         SessionAgent::OpenCode => return None,
     };
     texts(content)
+}
+
+/// Whether a Codex `role: "user"` text block is injected workspace/runtime
+/// context rather than text the user wrote.
+fn is_codex_injected(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with("# AGENTS.md instructions for ") {
+        return true;
+    }
+    if (trimmed.starts_with("<image ") && trimmed.ends_with('>') && !trimmed.contains('\n'))
+        || trimmed == "</image>"
+    {
+        return true;
+    }
+    const WRAPPERS: &[(&str, &str)] = &[
+        ("<environment_context>", "</environment_context>"),
+        ("<INSTRUCTIONS>", "</INSTRUCTIONS>"),
+        ("<permissions instructions>", "</permissions instructions>"),
+        ("<user_instructions>", "</user_instructions>"),
+        ("<collaboration_mode>", "</collaboration_mode>"),
+        ("<codex_internal_context", "</codex_internal_context>"),
+        ("<turn_aborted>", "</turn_aborted>"),
+        ("<subagent_notification>", "</subagent_notification>"),
+    ];
+    WRAPPERS
+        .iter()
+        .any(|(open, close)| trimmed.starts_with(open) && trimmed.ends_with(close))
+}
+
+/// The user-authored text of a Codex `role: "user"` message, skipping injected
+/// context blocks (`AGENTS.md`, `<environment_context>`, image wrapper tags).
+fn codex_user_texts(content: &Value) -> Option<String> {
+    let joined = match content {
+        Value::String(text) => {
+            if is_codex_injected(text) {
+                return None;
+            }
+            text.clone()
+        }
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .filter(|text| !is_codex_injected(text))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => return None,
+    };
+    let trimmed = joined.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// The text of a message's content: a bare string, or the array's text blocks.
@@ -2220,6 +2345,164 @@ mod tests {
         assert_eq!(session.model.as_deref(), Some("gpt-5-codex"));
         // Two turns: the usage records are not turns.
         assert_eq!(session.messages, 2);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Modern Codex rollouts write > 64 KB of developer preamble plus an
+    /// injected `AGENTS.md` / `<environment_context>` user message before the
+    /// actual prompt: scan, `first_prompt`, and `handoff` must all skip past
+    /// them and find what the user actually wrote.
+    #[test]
+    fn codex_title_skips_large_preamble_and_injected_context() {
+        let home = home("codex-preamble");
+        let now = now_ms();
+        let at = iso_days_ago(now, 0);
+        let padding = "x".repeat(90 * 1024);
+        let developer = serde_json::json!({
+            "timestamp": at,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": padding}],
+            },
+        })
+        .to_string();
+        let injected = serde_json::json!({
+            "timestamp": at,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "# AGENTS.md instructions for /Users/ada/code\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>"},
+                    {"type": "input_text", "text": "<environment_context>\n  <cwd>/Users/ada/code</cwd>\n</environment_context>"},
+                ],
+            },
+        })
+        .to_string();
+        let image_prompt = serde_json::json!({
+            "timestamp": at,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "<image name=[Image #1] path=\"/tmp/pic.png\">"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+                    {"type": "input_text", "text": "</image>"},
+                    {"type": "input_text", "text": "[Image #1] 识别图片中的5本书"},
+                ],
+            },
+        })
+        .to_string();
+        let rollout = write_codex(
+            &home,
+            "01a2929d",
+            &[
+                &codex_meta("/Users/ada/code", "01a2929d"),
+                &developer,
+                &codex_turn("gpt-6.3-astra"),
+                &injected,
+                &image_prompt,
+                &codex_message(&at, "assistant", "第一本是《三体》。"),
+            ],
+        );
+
+        let roots = SessionRoots::from_home(&home);
+        let mut cache = Cache::default();
+        let first = scan(&roots, &mut cache, DEFAULT_LIMIT);
+        let session = &first.sessions[0];
+        assert_eq!(session.title, "[Image #1] 识别图片中的5本书");
+        assert_eq!(session.preview, "第一本是《三体》。");
+
+        // A cached scan with no new bytes keeps both title and preview intact.
+        let cached = scan(&roots, &mut cache, DEFAULT_LIMIT);
+        assert_eq!(cached.sessions[0].title, "[Image #1] 识别图片中的5本书");
+        assert_eq!(cached.sessions[0].preview, "第一本是《三体》。");
+
+        assert_eq!(
+            first_prompt(SessionAgent::Codex, "01a2929d", &rollout).as_deref(),
+            Some("[Image #1] 识别图片中的5本书")
+        );
+        let handoff_text = handoff(SessionAgent::Codex, "01a2929d", &rollout).expect("handoff");
+        assert!(
+            handoff_text.contains("Original request: [Image #1] 识别图片中的5本书"),
+            "{handoff_text}"
+        );
+        assert!(!handoff_text.contains("AGENTS.md"), "{handoff_text}");
+        assert!(
+            !handoff_text.contains("<environment_context>"),
+            "{handoff_text}"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Codex writes generated and renamed titles to `~/.codex/session_index.jsonl`;
+    /// a scan prefers the newest non-empty entry for a session and falls back to
+    /// the rollout's first prompt when the index has none.
+    #[test]
+    fn codex_prefers_session_index_titles_and_tracks_renames() {
+        let home = home("codex-index");
+        let now = now_ms();
+        let at = iso_days_ago(now, 0);
+        write_codex(
+            &home,
+            "indexed",
+            &[
+                &codex_meta("/Users/ada/code", "indexed"),
+                &codex_message(&at, "user", "很长的原始提示词"),
+            ],
+        );
+        write_codex(
+            &home,
+            "fallback",
+            &[
+                &codex_meta("/Users/ada/code", "fallback"),
+                &codex_message(&at, "user", "未写入索引的提示词"),
+            ],
+        );
+
+        let index = home.join(".codex/session_index.jsonl");
+        fs::write(
+            &index,
+            [
+                r#"{"id":"indexed","thread_name":"旧标题"}"#,
+                r#"{"id":"indexed","thread_name":"制作登顶与失散的山难纪录片"}"#,
+                r#"{"id":"fallback","thread_name":"   "}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let roots = SessionRoots::from_home(&home);
+        let mut cache = Cache::default();
+        let first = scan(&roots, &mut cache, DEFAULT_LIMIT);
+        let title_of = |scan: &Scan, id: &str| {
+            scan.sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.title.clone())
+        };
+        assert_eq!(
+            title_of(&first, "indexed").as_deref(),
+            Some("制作登顶与失散的山难纪录片")
+        );
+        assert_eq!(
+            title_of(&first, "fallback").as_deref(),
+            Some("未写入索引的提示词")
+        );
+
+        // An asynchronous title update in session_index.jsonl is picked up on
+        // the next scan even when the rollout file itself did not grow.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&index)
+            .unwrap()
+            .write_all("\n{\"id\":\"fallback\",\"thread_name\":\"新生成标题\"}\n".as_bytes())
+            .unwrap();
+        let second = scan(&roots, &mut cache, DEFAULT_LIMIT);
+        assert_eq!(title_of(&second, "fallback").as_deref(), Some("新生成标题"));
         let _ = fs::remove_dir_all(&home);
     }
 
