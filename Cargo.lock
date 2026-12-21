@@ -7071,7 +7071,7 @@ dependencies = [
 
 [[package]]
 name = "syro"
-version = "0.1.0"
+version = "0.1.6"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7095,7 +7095,7 @@ dependencies = [
 
 [[package]]
 name = "syro-core"
-version = "0.1.0"
+version = "0.1.6"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
